@@ -15,6 +15,7 @@ import a2a.types.a2a_pb2_grpc as a2a_grpc
 
 from a2a.compat.v0_3.grpc_handler import CompatGrpcHandler
 from a2a.server.agent_execution.agent_executor import AgentExecutor
+from a2a.server.agent_execution.agent_input_queue import AgentInputQueue
 from a2a.server.agent_execution.context import RequestContext
 from a2a.server.events.event_queue import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandler
@@ -76,10 +77,11 @@ class SUTAgentExecutor(AgentExecutor):
         await event_queue.enqueue_event(status_update)
 
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
         """Executes a task."""
-        user_message = context.message
+        msg_ctx = await input_queue.get()
+        user_message = msg_ctx.message
         task_id = context.task_id
         if user_message is None or task_id is None:
             return

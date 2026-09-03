@@ -13,7 +13,7 @@ from a2a.client.client import ClientConfig
 from a2a.client.client_factory import ClientFactory
 from a2a.client.errors import A2AClientError
 from a2a.helpers.proto_helpers import new_task_from_user_message
-from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.agent_execution import AgentExecutor, AgentInputQueue, RequestContext
 from a2a.server.context import ServerCallContext
 from a2a.server.events import EventQueue
 from a2a.server.events.in_memory_queue_manager import InMemoryQueueManager
@@ -102,16 +102,35 @@ class MockCallContextBuilder(GrpcServerCallContextBuilder):
 
 
 class InputRequiredAgent(AgentExecutor):
-    """Test agent: 'start' -> INPUT_REQUIRED, anything else -> COMPLETED."""
+    """Test agent: 'start' -> INPUT_REQUIRED, anything else -> COMPLETED.
+
+    Works in both v2 (multi-turn via input_queue loop) and legacy (single-item
+    queue; QueueShutDown signals end of input for this call).
+    """
 
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
-        message = context.message
+        from a2a.server.agent_execution.agent_input_queue import QueueShutDown  # noqa: PLC0415
+        msg_ctx = await input_queue.get()
+        message = msg_ctx.message
         if message and message.parts and message.parts[0].text == 'start':
             task = new_task_from_user_message(message)
             task.status.state = TaskState.TASK_STATE_INPUT_REQUIRED
             await event_queue.enqueue_event(task)
+            # Wait for follow-up message (v2: delivered via input_queue; legacy: QueueShutDown)
+            try:
+                msg_ctx = await input_queue.get()
+            except QueueShutDown:
+                # Legacy handler: no more messages in this execute() call.
+                return
+            await event_queue.enqueue_event(
+                TaskStatusUpdateEvent(
+                    task_id=context.task_id,
+                    context_id=context.context_id,
+                    status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
+                )
+            )
         else:
             await event_queue.enqueue_event(
                 TaskStatusUpdateEvent(
@@ -239,7 +258,7 @@ def create_handler(
 async def test_scenario_1_cancel_terminal_task(use_legacy, streaming):
     class DummyAgentExecutor(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
             pass
 
@@ -272,9 +291,10 @@ async def test_scenario_1_cancel_terminal_task(use_legacy, streaming):
 async def test_scenario_4_simple_streaming(use_legacy):
     class DummyAgentExecutor(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             await event_queue.enqueue_event(
@@ -317,9 +337,10 @@ async def test_scenario_4_simple_streaming(use_legacy):
 async def test_scenario_5_resubscribe_to_finished(use_legacy):
     class DummyAgentExecutor(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             await event_queue.enqueue_event(
@@ -372,9 +393,10 @@ async def test_scenario_5_resubscribe_to_finished(use_legacy):
 async def test_scenarios_simple_errors(use_legacy, streaming):
     class DummyAgentExecutor(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_COMPLETED
             await event_queue.enqueue_event(task)
 
@@ -451,7 +473,7 @@ async def test_scenarios_simple_errors(use_legacy, streaming):
 async def test_scenario_9_error_before_blocking(use_legacy, streaming):
     class ErrorBeforeAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
             raise ValueError('TEST_ERROR_IN_EXECUTE')
 
@@ -510,9 +532,10 @@ async def test_scenario_12_13_error_after_initial_event(use_legacy, streaming):
 
     class ErrorAfterAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             started_event.set()
@@ -575,9 +598,10 @@ async def test_scenario_14_error_in_cancel(use_legacy, streaming):
 
     class ErrorCancelAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             started_event.set()
@@ -631,9 +655,10 @@ async def test_scenario_15_subscribe_error(use_legacy):
 
     class ErrorAfterAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             started_event.set()
@@ -702,7 +727,7 @@ async def test_scenario_16_slow_execution(use_legacy, streaming):
 
     class SlowAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
             started_event.set()
             await hang_event.wait()
@@ -757,9 +782,10 @@ async def test_scenario_cancel_working_task_empty_cancel(use_legacy, streaming):
 
     class DummyCancelAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             started_event.set()
@@ -821,9 +847,10 @@ async def test_scenario_18_streaming_subscribers(use_legacy):
 
     class ComplexAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             started_event.set()
@@ -910,6 +937,8 @@ async def test_scenario_18_streaming_subscribers(use_legacy):
 
 
 # Scenario 19: Parallel executions for the same task should not happen simultaneously.
+# For v2: execute() is called ONCE per task lifetime; subsequent messages arrive via input_queue.
+# For legacy: the second message triggers a new execute() call in parallel.
 @pytest.mark.timeout(2.0)
 @pytest.mark.asyncio
 @pytest.mark.parametrize('use_legacy', [False, True], ids=['v2', 'legacy'])
@@ -918,30 +947,48 @@ async def test_scenario_18_streaming_subscribers(use_legacy):
 )
 async def test_scenario_19_no_parallel_executions(use_legacy, streaming):
     started_event = asyncio.Event()
+    second_msg_received = asyncio.Event()
     continue_event = asyncio.Event()
     executions_count = 0
+    messages_received = []
 
     class CountingAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
             nonlocal executions_count
             executions_count += 1
 
-            if executions_count > 1:
-                await event_queue.enqueue_event(
-                    TaskArtifactUpdateEvent(
-                        task_id=context.task_id,
-                        context_id=context.context_id,
-                        artifact=Artifact(artifact_id='SECOND_EXECUTION'),
+            if use_legacy:
+                # Legacy: each call gets its own context.message (stub queue)
+                msg_ctx = await input_queue.get()
+                if executions_count == 1:
+                    task = new_task_from_user_message(msg_ctx.message)
+                    task.status.state = TaskState.TASK_STATE_WORKING
+                    await event_queue.enqueue_event(task)
+                    started_event.set()
+                    await continue_event.wait()
+                else:
+                    await event_queue.enqueue_event(
+                        TaskArtifactUpdateEvent(
+                            task_id=context.task_id,
+                            context_id=context.context_id,
+                            artifact=Artifact(artifact_id='SECOND_EXECUTION'),
+                        )
                     )
-                )
                 return
 
-            task = new_task_from_user_message(context.message)
+            # V2: execute() called once; loop over messages via input_queue
+            msg_ctx = await input_queue.get()
+            messages_received.append(msg_ctx.message.message_id)
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             started_event.set()
+            # Wait for second message to arrive
+            msg_ctx2 = await input_queue.get()
+            messages_received.append(msg_ctx2.message.message_id)
+            second_msg_received.set()
             await continue_event.wait()
             await event_queue.enqueue_event(
                 TaskStatusUpdateEvent(
@@ -1009,10 +1056,13 @@ async def test_scenario_19_no_parallel_executions(use_legacy, streaming):
         await task2
         assert executions_count == 2
     else:
-        # V2 handler queues the second request.
+        # V2: second message is delivered to the running execute() via input_queue.
+        # Verify that execute() is NOT called again.
         with pytest.raises(asyncio.TimeoutError):
             await asyncio.wait_for(asyncio.shield(task2), timeout=0.1)
         assert executions_count == 1
+        # Wait for the agent to receive the second message before unblocking
+        await asyncio.wait_for(second_msg_received.wait(), timeout=1.0)
 
     # Unblock AgentExecutor
     continue_event.set()
@@ -1037,18 +1087,19 @@ async def test_scenario_19_no_parallel_executions(use_legacy, streaming):
             pass
 
     await asyncio.gather(consume(it1), consume(it2))
-    assert executions_count == 2
 
     # Validate final task state.
     final_task = await client1.get_task(GetTaskRequest(id=task_id))
 
     if use_legacy:
+        assert executions_count == 2
         # Legacy handler fails to complete the task.
         assert final_task.status.state == TaskState.TASK_STATE_WORKING
     else:
+        # V2: single execute() received both messages via input_queue
+        assert executions_count == 1
+        assert messages_received == ['test-msg-1', 'test-msg-2']
         assert final_task.status.state == TaskState.TASK_STATE_COMPLETED
-
-    # TODO: What is expected state of messages and artifacts?
 
 
 # Scenario: Validate return_immediately flag behaviour.
@@ -1060,9 +1111,10 @@ async def test_scenario_19_no_parallel_executions(use_legacy, streaming):
 async def test_scenario_return_immediately(use_legacy, streaming):
     class ImmediateAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             await event_queue.enqueue_event(
@@ -1202,9 +1254,10 @@ async def test_scenario_auth_required_side_channel(use_legacy, streaming):
 
     class AuthAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             await event_queue.enqueue_event(
@@ -1282,26 +1335,50 @@ async def test_scenario_auth_required_side_channel(use_legacy, streaming):
 async def test_scenario_auth_required_in_channel(use_legacy, streaming):
     class AuthAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            message = context.message
+            from a2a.server.agent_execution.agent_input_queue import QueueShutDown  # noqa: PLC0415
+            msg_ctx = await input_queue.get()
+            message = msg_ctx.message
+            # Check if resuming an auth-required task (legacy: new execute per message)
+            existing_task = context.current_task
+            if existing_task and existing_task.status.state == TaskState.TASK_STATE_AUTH_REQUIRED:
+                # Follow-up with credentials
+                if message and message.parts and message.parts[0].text == 'credentials':
+                    await event_queue.enqueue_event(
+                        TaskStatusUpdateEvent(
+                            task_id=context.task_id,
+                            context_id=context.context_id,
+                            status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
+                        )
+                    )
+                else:
+                    raise ValueError(f'Unexpected message {message}')
+                return
             if message and message.parts and message.parts[0].text == 'start':
                 task = new_task_from_user_message(message)
                 task.status.state = TaskState.TASK_STATE_AUTH_REQUIRED
                 await event_queue.enqueue_event(task)
-            elif (
-                message
-                and message.parts
-                and message.parts[0].text == 'credentials'
-            ):
-                await event_queue.enqueue_event(
-                    TaskStatusUpdateEvent(
-                        task_id=context.task_id,
-                        context_id=context.context_id,
-                        status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
+                # v2: wait for follow-up message; legacy: QueueShutDown signals end
+                try:
+                    msg_ctx = await input_queue.get()
+                except QueueShutDown:
+                    return
+                message = msg_ctx.message
+                if (
+                    message
+                    and message.parts
+                    and message.parts[0].text == 'credentials'
+                ):
+                    await event_queue.enqueue_event(
+                        TaskStatusUpdateEvent(
+                            task_id=context.task_id,
+                            context_id=context.context_id,
+                            status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
+                        )
                     )
-                )
-
+                else:
+                    raise ValueError(f'Unexpected message {message}')
             else:
                 raise ValueError(f'Unexpected message {message}')
 
@@ -1364,9 +1441,10 @@ async def test_scenario_parallel_subscribe_attach_detach(use_legacy):  # noqa: P
 
     class EmitAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
 
@@ -1528,7 +1606,7 @@ async def test_scenario_publish_message(
 ):
     class MessageAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
             await event_queue.enqueue_event(
                 Message(
@@ -1582,9 +1660,10 @@ async def test_scenario_publish_message(
 async def test_scenario_publish_artifact(use_legacy, streaming):
     class ArtifactAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             await event_queue.enqueue_event(
@@ -1658,8 +1737,9 @@ async def test_scenario_publish_artifact(use_legacy, streaming):
 async def test_scenario_enqueue_task_twice(caplog, use_legacy, streaming):
     class DoubleTaskAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
+            await input_queue.get()
             task1 = Task(
                 id=context.task_id,
                 context_id=context.context_id,
@@ -1750,9 +1830,10 @@ async def test_restore_task_terminal_state(
 ):
     class TerminalAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_COMPLETED
             await event_queue.enqueue_event(task)
 
@@ -1974,11 +2055,12 @@ async def test_scenario_initial_task_types(
 
     class InitialTaskAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
+            msg_ctx = await input_queue.get()
             if initial_task_type == 'new_task':
                 # Create with new_task
-                task = new_task_from_user_message(context.message)
+                task = new_task_from_user_message(msg_ctx.message)
                 task.status.state = TaskState.TASK_STATE_WORKING
                 await event_queue.enqueue_event(task)
             else:
@@ -2144,10 +2226,11 @@ async def test_scenario_initial_task_types(
 async def test_scenario_23_invalid_response_task_message(use_legacy, streaming):
     class TaskMessageAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
+            msg_ctx = await input_queue.get()
             await event_queue.enqueue_event(
-                new_task_from_user_message(context.message)
+                new_task_from_user_message(msg_ctx.message)
             )
             await event_queue.enqueue_event(
                 Message(message_id='m1', parts=[Part(text='m1')])
@@ -2194,10 +2277,11 @@ async def test_scenario_context_id_visibility(use_legacy, streaming):
 
     class ContextIdAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
             seen_contexts.append((context.task_id, context.context_id))
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_COMPLETED
             await event_queue.enqueue_event(task)
 
@@ -2294,9 +2378,10 @@ async def test_scenario_19_mid_run_cancel_reaches_a_terminal_state():
 
     class SilentCancelAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_WORKING
             await event_queue.enqueue_event(task)
             started.set()
@@ -2330,11 +2415,16 @@ async def test_scenario_19_cancel_of_parked_task_does_not_silently_succeed():
 
     class ParkingAgent(AgentExecutor):
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
-            task = new_task_from_user_message(context.message)
+            msg_ctx = await input_queue.get()
+            task = new_task_from_user_message(msg_ctx.message)
             task.status.state = TaskState.TASK_STATE_INPUT_REQUIRED
             await event_queue.enqueue_event(task)
+            # In the single-execute() design, agents must loop waiting for the
+            # next message; returning while non-terminal would clean up the
+            # task before cancel() can reach a running producer.
+            await input_queue.get()
 
         async def cancel(
             self, context: RequestContext, event_queue: EventQueue

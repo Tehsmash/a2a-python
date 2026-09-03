@@ -1,6 +1,6 @@
 import pytest
 
-from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.agent_execution import AgentExecutor, AgentInputQueue, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.events.in_memory_queue_manager import InMemoryQueueManager
 from a2a.server.request_handlers import DefaultRequestHandler
@@ -18,7 +18,7 @@ from starlette.testclient import TestClient
 
 class DummyAgentExecutor(AgentExecutor):
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
         pass
 

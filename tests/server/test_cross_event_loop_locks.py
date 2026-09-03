@@ -212,10 +212,11 @@ def test_on_message_send_across_event_loops(two_loops) -> None:
     )
 
     class _CompletingAgent(AgentExecutor):
-        async def execute(self, context, event_queue) -> None:
-            if context.message:
+        async def execute(self, context, event_queue, input_queue) -> None:
+            msg_ctx = await input_queue.get()
+            if msg_ctx.message:
                 await event_queue.enqueue_event(
-                    new_task_from_user_message(context.message)
+                    new_task_from_user_message(msg_ctx.message)
                 )
             updater = TaskUpdater(
                 event_queue,

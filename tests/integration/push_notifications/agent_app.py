@@ -5,7 +5,8 @@ from a2a.helpers.proto_helpers import (
     new_task_from_user_message,
     new_text_message,
 )
-from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.agent_execution import AgentExecutor, AgentInputQueue, RequestContext
+from a2a.server.agent_execution.agent_input_queue import QueueShutDown
 from a2a.server.events import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import create_agent_card_routes
@@ -69,7 +70,8 @@ class TestAgent:
 
     async def invoke(
         self, updater: TaskUpdater, msg: Message, task: Task
-    ) -> None:
+    ) -> bool:
+        """Returns True when the task has reached a terminal state."""
         # Fail for unsupported messages.
         if (
             not msg.parts
@@ -81,7 +83,7 @@ class TestAgent:
                     'Unsupported message.', task.context_id, task.id
                 )
             )
-            return
+            return True
         text_message = msg.parts[0].text
 
         # Simple request-response flow.
@@ -89,16 +91,19 @@ class TestAgent:
             await updater.complete(
                 new_text_message('Hello User!', task.context_id, task.id)
             )
+            return True
 
         # Flow with user input required: "How are you?" -> "Good! How are you?" -> "Good" -> "Amazing".
         elif text_message == 'How are you?':
             await updater.requires_input(
                 new_text_message('Good! How are you?', task.context_id, task.id)
             )
+            return False
         elif text_message == 'Good':
             await updater.complete(
                 new_text_message('Amazing', task.context_id, task.id)
             )
+            return True
 
         # Fail for unsupported messages.
         else:
@@ -107,6 +112,7 @@ class TestAgent:
                     'Unsupported message.', task.context_id, task.id
                 )
             )
+            return True
 
 
 class TestAgentExecutor(AgentExecutor):
@@ -119,17 +125,25 @@ class TestAgentExecutor(AgentExecutor):
         self,
         context: RequestContext,
         event_queue: EventQueue,
+        input_queue: AgentInputQueue,
     ) -> None:
-        if not context.message:
-            raise InvalidParamsError(message='No message')
-
         task = context.current_task
-        if not task:
-            task = new_task_from_user_message(context.message)
-            await event_queue.enqueue_event(task)
-        updater = TaskUpdater(event_queue, task.id, task.context_id)
+        try:
+            while True:
+                msg_ctx = await input_queue.get()
+                if not msg_ctx.message:
+                    raise InvalidParamsError(message='No message')
 
-        await self.agent.invoke(updater, context.message, task)
+                if not task:
+                    task = new_task_from_user_message(msg_ctx.message)
+                    await event_queue.enqueue_event(task)
+                updater = TaskUpdater(event_queue, task.id, task.context_id)
+
+                is_terminal = await self.agent.invoke(updater, msg_ctx.message, task)
+                if is_terminal:
+                    return
+        except QueueShutDown:
+            pass
 
     async def cancel(
         self, context: RequestContext, event_queue: EventQueue

@@ -99,7 +99,7 @@ class TestActiveTask:
         """Test canceling an ActiveTask."""
         stop_event = asyncio.Event()
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await stop_event.wait()
 
         agent_executor.execute = AsyncMock(side_effect=execute_mock)
@@ -147,7 +147,7 @@ class TestActiveTask:
         hang = asyncio.Event()
         producer_cancelled = asyncio.Event()
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             try:
                 await hang.wait()
             except asyncio.CancelledError:
@@ -206,7 +206,7 @@ class TestActiveTask:
         """
         stop_event = asyncio.Event()
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await stop_event.wait()
 
         shared = Task(
@@ -246,7 +246,7 @@ class TestActiveTask:
             status=TaskStatus(state=TaskState.TASK_STATE_AUTH_REQUIRED),
         )
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await q.enqueue_event(
                 TaskStatusUpdateEvent(
                     task_id='test-task-id',
@@ -291,7 +291,7 @@ class TestActiveTask:
             status=TaskStatus(state=TaskState.TASK_STATE_INPUT_REQUIRED),
         )
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await q.enqueue_event(
                 Task(
                     id='test-task-id',
@@ -364,7 +364,7 @@ class TestActiveTask:
             status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
         )
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await q.enqueue_event(task_obj)
 
         agent_executor.execute = AsyncMock(side_effect=execute_mock)
@@ -430,7 +430,7 @@ class TestActiveTask:
             status=TaskStatus(state=TaskState.TASK_STATE_SUBMITTED),
         )
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await q.enqueue_event(
                 Task(
                     id='test-task-id',
@@ -478,7 +478,7 @@ class TestActiveTask:
             status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
         )
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             active_task._request_queue.shutdown(immediate=True)
 
         agent_executor.execute = AsyncMock(side_effect=execute_mock)
@@ -513,7 +513,7 @@ class TestActiveTask:
     ) -> None:
         """Test subscribe when it is cancelled while waiting for events."""
 
-        async def slow_execute(req, q):
+        async def slow_execute(req, q, iq):
             await asyncio.sleep(10)
 
         agent_executor.execute = AsyncMock(side_effect=slow_execute)
@@ -548,7 +548,7 @@ class TestActiveTask:
     ) -> None:
         """Test subscribe when the queue is shut down."""
 
-        async def long_execute(*args, **kwargs):
+        async def long_execute(*args):
             await asyncio.sleep(10)
 
         agent_executor.execute = AsyncMock(side_effect=long_execute)
@@ -584,7 +584,7 @@ class TestActiveTask:
         """Test subscribe when an event is yielded and then the queue is shut down."""
         msg = Message(message_id='m1')
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await q.enqueue_event(msg)
             await asyncio.sleep(0.5)
             # Finish producer
@@ -614,7 +614,7 @@ class TestActiveTask:
             status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
         )
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             # No result available yet
             await q.enqueue_event(task_obj)
 
@@ -647,7 +647,7 @@ class TestActiveTask:
         """Test subscribe cancellation while yielding (GeneratorExit)."""
         msg = Message(message_id='m1')
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await q.enqueue_event(msg)
             await asyncio.sleep(10)
 
@@ -674,7 +674,7 @@ class TestActiveTask:
     ) -> None:
         """Test cancel when the event queue is already closed."""
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             active_task._request_queue.shutdown(immediate=True)
 
         agent_executor.execute = AsyncMock(side_effect=execute_mock)
@@ -705,7 +705,7 @@ class TestActiveTask:
     ) -> None:
         """Test subscribe when dequeue_event fails on the tapped queue."""
 
-        async def slow_execute(req, q):
+        async def slow_execute(req, q, iq):
             await asyncio.sleep(10)
 
         agent_executor.execute = AsyncMock(side_effect=slow_execute)
@@ -747,7 +747,7 @@ class TestActiveTask:
             status=TaskStatus(state=TaskState.TASK_STATE_AUTH_REQUIRED),
         )
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             await q.enqueue_event(
                 TaskStatusUpdateEvent(
                     task_id='test-task-id',
@@ -791,7 +791,7 @@ class TestActiveTask:
     ) -> None:
         """Test subscribe when the task finishes immediately."""
 
-        async def execute_mock(req, q):
+        async def execute_mock(req, q, iq):
             active_task._request_queue.shutdown(immediate=True)
 
         agent_executor.execute = AsyncMock(side_effect=execute_mock)
@@ -841,7 +841,7 @@ class TestActiveTask:
     ) -> None:
         """Test subscribe when the task finishes while waiting for an event."""
 
-        async def slow_execute(req, q):
+        async def slow_execute(req, q, iq):
             # Do nothing and just finish
             await asyncio.sleep(0.5)
             active_task._request_queue.shutdown(immediate=True)
@@ -895,7 +895,7 @@ class TestActiveTask:
     ) -> None:
         """Test the generic exception block in subscribe."""
 
-        async def slow_execute(req, q):
+        async def slow_execute(req, q, iq):
             await asyncio.sleep(10)
 
         agent_executor.execute = AsyncMock(side_effect=slow_execute)
@@ -940,7 +940,7 @@ async def test_active_task_subscribe_include_initial_task():
         id='test-task-id', status=TaskStatus(state=TaskState.TASK_STATE_WORKING)
     )
 
-    async def execute_mock(req, q):
+    async def execute_mock(req, q, iq):
         active_task._request_queue.shutdown(immediate=True)
 
     agent_executor.execute = AsyncMock(side_effect=execute_mock)
@@ -973,9 +973,9 @@ async def test_active_task_subscribe_request_parameter():
         push_sender=Mock(),
     )
 
-    async def execute_mock(req, q):
-        # We simulate the task finishing successfully, so it will emit _RequestCompleted
-        pass
+    async def execute_mock(req, q, iq):
+        # Consume the one request delivered via subscribe(request=...) and finish.
+        await iq.get()
 
     agent_executor.execute = AsyncMock(side_effect=execute_mock)
     agent_executor.cancel = AsyncMock()
@@ -997,8 +997,6 @@ async def test_active_task_subscribe_request_parameter():
 
     # Should complete without error, and yield no events (just _RequestCompleted which is hidden)
     assert len(events) == 0
-
-    await active_task.cancel(request_context)
 
 
 @pytest.mark.timeout(5)
@@ -1029,7 +1027,7 @@ async def test_producer_awaited_on_normal_completion():
     execute_started = asyncio.Event()
     execute_barrier = asyncio.Event()
 
-    async def execute_mock(req, q):
+    async def execute_mock(req, q, iq):
         execute_started.set()
         await execute_barrier.wait()
 
@@ -1100,7 +1098,7 @@ async def test_active_task_aclose_reaps_background_tasks():
         push_sender=Mock(),
     )
 
-    async def slow_execute(req, q):
+    async def slow_execute(req, q, iq):
         await asyncio.sleep(10)
 
     agent_executor.execute = AsyncMock(side_effect=slow_execute)
@@ -1144,7 +1142,7 @@ async def test_active_task_aclose_force_closes_undrained_subscriber():
         push_sender=Mock(),
     )
 
-    async def slow_execute(req, q):
+    async def slow_execute(req, q, iq):
         await asyncio.sleep(10)
 
     agent_executor.execute = AsyncMock(side_effect=slow_execute)
@@ -1225,7 +1223,7 @@ async def test_subscriber_taps_are_evict_on_full():
         push_sender=Mock(),
     )
 
-    async def slow_execute(req, q):
+    async def slow_execute(req, q, iq):
         await asyncio.sleep(10)
 
     agent_executor.execute = AsyncMock(side_effect=slow_execute)

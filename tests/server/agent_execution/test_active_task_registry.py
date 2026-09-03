@@ -8,6 +8,7 @@ import pytest
 from a2a.auth.user import User
 from a2a.server.agent_execution.active_task_registry import ActiveTaskRegistry
 from a2a.server.agent_execution.agent_executor import AgentExecutor
+from a2a.server.agent_execution.agent_input_queue import AgentInputQueue
 from a2a.server.agent_execution.context import RequestContext
 from a2a.server.context import ServerCallContext
 from a2a.server.events.event_queue_v2 import EventQueue
@@ -20,7 +21,7 @@ class _SlowExecutor(AgentExecutor):
     """An executor whose execute() blocks until cancelled."""
 
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
         await asyncio.sleep(10)
 

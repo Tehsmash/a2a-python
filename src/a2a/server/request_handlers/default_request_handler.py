@@ -7,10 +7,12 @@ from typing import cast
 
 from a2a.server.agent_execution import (
     AgentExecutor,
+    AgentInputQueue,
     RequestContext,
     RequestContextBuilder,
     SimpleRequestContextBuilder,
 )
+from a2a.server.events.event_queue_v2 import create_async_queue
 from a2a.server.context import ServerCallContext
 from a2a.server.events import (
     Event,
@@ -260,13 +262,27 @@ class LegacyRequestHandler(RequestHandler):
     async def _run_event_stream(
         self, request: RequestContext, queue: EventQueueLegacy
     ) -> None:
-        """Runs the agent's `execute` method and closes the queue afterwards.
+        """Runs the agent's ``execute`` method and closes the queue afterwards.
 
-        Args:
-            request: The request context for the agent.
-            queue: The event queue for the agent to publish to.
+        Builds a single-item ``AgentInputQueue`` pre-populated with ``request``
+        so the agent receives the message via ``input_queue.get()``.  A
+        call-level context (no message) is passed as the ``context`` argument.
         """
-        await self.agent_executor.execute(request, queue)
+        import uuid as _uuid  # noqa: PLC0415
+
+        call_level_context = RequestContext(
+            call_context=request.call_context,
+            request=None,
+            task_id=request.task_id,
+            context_id=request.context_id,
+            task=request.current_task,
+        )
+        single_item_queue: AgentInputQueue
+        raw_queue = create_async_queue()
+        await raw_queue.put((request, _uuid.uuid4()))
+        raw_queue.shutdown(immediate=False)
+        single_item_queue = AgentInputQueue(raw_queue)
+        await self.agent_executor.execute(call_level_context, queue, single_item_queue)
         await queue.close()
 
     async def _setup_message_execution(

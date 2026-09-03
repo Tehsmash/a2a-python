@@ -20,7 +20,7 @@ from a2a.client.errors import A2AClientError
 from a2a.compat.v0_3 import a2a_v0_3_pb2_grpc
 from a2a.compat.v0_3.grpc_handler import CompatGrpcHandler
 from a2a.compat.v0_3.types import Role as LegacyRole
-from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.agent_execution import AgentExecutor, AgentInputQueue, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.routes import (
     create_agent_card_routes,
@@ -348,9 +348,10 @@ class V10AgentExecutor(AgentExecutor):
     """Executor for ITK v10 agent tasks."""
 
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
         """Executes a task instruction."""
+        msg_ctx = await input_queue.get()
         logger.info('Executing task %s', context.task_id)
         task_updater = TaskUpdater(
             event_queue,
@@ -363,14 +364,14 @@ class V10AgentExecutor(AgentExecutor):
             id=context.task_id,
             context_id=context.context_id,
             status=TaskStatus(state=TaskState.TASK_STATE_SUBMITTED),
-            history=[context.message] if context.message else [],
+            history=[msg_ctx.message] if msg_ctx.message else [],
         )
         async with task_updater._lock:  # noqa: SLF001
             await event_queue.enqueue_event(task)
 
         await task_updater.update_status(TaskState.TASK_STATE_WORKING)
 
-        instruction = extract_instruction(context.message)
+        instruction = extract_instruction(msg_ctx.message)
         if not instruction:
             error_msg = 'No valid instruction found in request'
             logger.error(error_msg)

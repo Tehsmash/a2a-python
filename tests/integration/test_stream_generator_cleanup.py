@@ -17,7 +17,7 @@ import pytest
 from a2a.client.base_client import BaseClient
 from a2a.client.client import ClientConfig
 from a2a.client.client_factory import ClientFactory
-from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.agent_execution import AgentExecutor, AgentInputQueue, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.events.in_memory_queue_manager import InMemoryQueueManager
 from a2a.server.request_handlers import DefaultRequestHandler
@@ -39,7 +39,7 @@ from starlette.applications import Starlette
 class _MessageExecutor(AgentExecutor):
     """Responds with a single Message event."""
 
-    async def execute(self, ctx: RequestContext, eq: EventQueue) -> None:
+    async def execute(self, ctx: RequestContext, eq: EventQueue, input_queue: AgentInputQueue) -> None:
         await eq.enqueue_event(
             Message(
                 role=Role.ROLE_AGENT,

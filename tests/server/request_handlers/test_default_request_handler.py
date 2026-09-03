@@ -21,6 +21,7 @@ from a2a.helpers.proto_helpers import (
 )
 from a2a.server.agent_execution import (
     AgentExecutor,
+    AgentInputQueue,
     RequestContext,
     RequestContextBuilder,
     SimpleRequestContextBuilder,
@@ -82,7 +83,8 @@ from a2a.types.a2a_pb2 import (
 
 
 class MockAgentExecutor(AgentExecutor):
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue):
+        msg_ctx = await input_queue.get()
         task_updater = TaskUpdater(
             event_queue,
             context.task_id,  # type: ignore[arg-type]
@@ -956,13 +958,14 @@ async def test_on_message_send_task_id_mismatch(agent_card):
 
 
 class HelloAgentExecutor(AgentExecutor):
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue):
         task = context.current_task
         if not task:
-            assert context.message is not None, (
+            msg_ctx = await input_queue.get()
+            assert msg_ctx.message is not None, (
                 'A message is required to create a new task'
             )
-            task = new_task_from_user_message(context.message)  # type: ignore
+            task = new_task_from_user_message(msg_ctx.message)  # type: ignore
             await event_queue.enqueue_event(task)
         updater = TaskUpdater(event_queue, task.id, task.context_id)
 
@@ -1396,7 +1399,7 @@ async def test_stream_disconnect_then_resubscribe_receives_future_events(
         status_state=TaskState.TASK_STATE_COMPLETED,
     )
 
-    async def exec_side_effect(_request, queue: EventQueue):
+    async def exec_side_effect(_request, queue: EventQueue, _input_queue):
         exec_started.set()
         await queue.enqueue_event(first_event)
         await allow_second_event.wait()
@@ -1588,7 +1591,7 @@ async def test_disconnect_persists_final_task_to_store(agent_card):
             self.allow_finish = asyncio.Event()
 
         async def execute(
-            self, context: RequestContext, event_queue: EventQueue
+            self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
         ):
             updater = TaskUpdater(
                 event_queue,
@@ -2732,6 +2735,7 @@ class HelloWorldAgentExecutor(AgentExecutor):
         self,
         context: RequestContext,
         event_queue: EventQueue,
+        input_queue: AgentInputQueue,
     ) -> None:
         updater = TaskUpdater(
             event_queue,

@@ -12,6 +12,7 @@ import asyncio
 
 from a2a.helpers.proto_helpers import new_task_from_user_message
 from a2a.server.agent_execution import AgentExecutor
+from a2a.server.agent_execution.agent_input_queue import AgentInputQueue
 from a2a.server.agent_execution.context import RequestContext
 from a2a.server.context import ServerCallContext
 from a2a.server.events.event_queue import EventQueue
@@ -36,12 +37,13 @@ NAME = 'DefaultRequestHandler.on_message_send roundtrip'
 
 class _HelloAgentExecutor(AgentExecutor):
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
+        msg_ctx = await input_queue.get()
         task = context.current_task
         if not task:
-            assert context.message is not None
-            task = new_task_from_user_message(context.message)
+            assert msg_ctx.message is not None
+            task = new_task_from_user_message(msg_ctx.message)
             await event_queue.enqueue_event(task)
         updater = TaskUpdater(event_queue, task.id, task.context_id)
         await updater.update_status(

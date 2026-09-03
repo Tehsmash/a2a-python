@@ -6,7 +6,7 @@ import pytest
 from a2a.client.client import Client, ClientConfig
 from a2a.client.client_factory import ClientFactory
 from a2a.helpers.proto_helpers import new_task_from_user_message
-from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.agent_execution import AgentExecutor, AgentInputQueue, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.events.in_memory_queue_manager import InMemoryQueueManager
 from a2a.server.request_handlers import DefaultRequestHandler
@@ -30,7 +30,7 @@ from starlette.applications import Starlette
 
 
 class MockMutatingAgentExecutor(AgentExecutor):
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue):
         assert context.task_id is not None
         assert context.context_id is not None
         task_updater = TaskUpdater(
@@ -39,31 +39,34 @@ class MockMutatingAgentExecutor(AgentExecutor):
             context.context_id,
         )
 
-        user_input = context.get_user_input()
+        # First message: create the task.
+        msg_ctx = await input_queue.get()
+        user_input = msg_ctx.get_user_input()
 
-        if user_input == 'Init task':
-            # Explicitly save status change to ensure task exists with some state
-            task = new_task_from_user_message(context.message)
-            task.id = context.task_id
-            task.context_id = context.context_id
-            task.status.state = TaskState.TASK_STATE_WORKING
-            await event_queue.enqueue_event(task)
+        assert user_input == 'Init task'
+        # Explicitly save status change to ensure task exists with some state
+        task = new_task_from_user_message(msg_ctx.message)
+        task.id = context.task_id
+        task.context_id = context.context_id
+        task.status.state = TaskState.TASK_STATE_WORKING
+        await event_queue.enqueue_event(task)
 
-            await task_updater.update_status(
-                TaskState.TASK_STATE_WORKING,
-                message=task_updater.new_agent_message(
-                    [Part(text='task working')]
-                ),
+        await task_updater.update_status(
+            TaskState.TASK_STATE_WORKING,
+            message=task_updater.new_agent_message(
+                [Part(text='task working')]
+            ),
+        )
+
+        # Second message: mutate the task WITHOUT saving it properly.
+        msg_ctx = await input_queue.get()
+        # Mutate the in-memory task object without persisting to the store.
+        task.artifacts.append(
+            Artifact(
+                name='leaked-artifact',
+                parts=[Part(text='leaked artifact')],
             )
-        else:
-            # Mutate the task WITHOUT saving it properly
-            assert context.current_task is not None
-            context.current_task.artifacts.append(
-                Artifact(
-                    name='leaked-artifact',
-                    parts=[Part(text='leaked artifact')],
-                )
-            )
+        )
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue):
         raise NotImplementedError('Cancellation is not supported')

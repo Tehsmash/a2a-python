@@ -14,7 +14,7 @@ from a2a.client.service_parameters import (
     with_a2a_extensions,
 )
 from a2a.helpers.proto_helpers import new_task_from_user_message
-from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.agent_execution import AgentExecutor, AgentInputQueue, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.events.in_memory_queue_manager import InMemoryQueueManager
 from a2a.server.request_handlers import DefaultRequestHandler, GrpcHandler
@@ -96,8 +96,11 @@ def assert_events_match(events, expected_events):
 
 
 class MockAgentExecutor(AgentExecutor):
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
-        user_input = context.get_user_input()
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue):
+        from a2a.server.agent_execution.agent_input_queue import QueueShutDown  # noqa: PLC0415
+
+        msg_ctx = await input_queue.get()
+        user_input = msg_ctx.get_user_input()
 
         # Extensions echo: report the requested extensions back to the client
         # via the Message.extensions field.
@@ -123,10 +126,10 @@ class MockAgentExecutor(AgentExecutor):
             )
             return
 
-        # Task-based response.
+        # Task-based response — loop until terminal state.
         task = context.current_task
         if not task:
-            task = new_task_from_user_message(context.message)
+            task = new_task_from_user_message(msg_ctx.message)
             await event_queue.enqueue_event(task)
 
         task_updater = TaskUpdater(
@@ -135,26 +138,34 @@ class MockAgentExecutor(AgentExecutor):
             task.context_id,
         )
 
-        await task_updater.update_status(
-            TaskState.TASK_STATE_WORKING,
-            message=task_updater.new_agent_message([Part(text='task working')]),
-        )
+        try:
+            while True:
+                await task_updater.update_status(
+                    TaskState.TASK_STATE_WORKING,
+                    message=task_updater.new_agent_message([Part(text='task working')]),
+                )
 
-        if user_input == 'Need input':
-            await task_updater.update_status(
-                TaskState.TASK_STATE_INPUT_REQUIRED,
-                message=task_updater.new_agent_message(
-                    [Part(text='Please provide input')]
-                ),
-            )
-        else:
-            await task_updater.add_artifact(
-                parts=[Part(text='artifact content')], name='test-artifact'
-            )
-            await task_updater.update_status(
-                TaskState.TASK_STATE_COMPLETED,
-                message=task_updater.new_agent_message([Part(text='done')]),
-            )
+                if user_input == 'Need input':
+                    await task_updater.update_status(
+                        TaskState.TASK_STATE_INPUT_REQUIRED,
+                        message=task_updater.new_agent_message(
+                            [Part(text='Please provide input')]
+                        ),
+                    )
+                    # Wait for next message.
+                    msg_ctx = await input_queue.get()
+                    user_input = msg_ctx.get_user_input()
+                else:
+                    await task_updater.add_artifact(
+                        parts=[Part(text='artifact content')], name='test-artifact'
+                    )
+                    await task_updater.update_status(
+                        TaskState.TASK_STATE_COMPLETED,
+                        message=task_updater.new_agent_message([Part(text='done')]),
+                    )
+                    return
+        except QueueShutDown:
+            pass
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue):
         raise NotImplementedError('Cancellation is not supported')

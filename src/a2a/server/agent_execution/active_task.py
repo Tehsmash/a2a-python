@@ -10,17 +10,14 @@ High-Level Architecture:
 
 Data Flow and Event Handling:
 1. Producer (`ActiveTask._run_producer`):
-   - Listens for incoming requests from `ActiveTask._request_queue`.
-   - Acquires `ActiveTask._request_lock` to ensure requests are processed sequentially.
-   - Calls `AgentExecutor.execute()` passing `ActiveTask._event_queue_agent` as the primary communication channel.
+   - Calls `AgentExecutor.execute()` exactly once, passing an `AgentInputQueue` that delivers
+     every user message (including the first) to the running executor.
    - Enqueues internal lifecycle events (e.g., `_RequestStarted`, `_RequestCompleted`) and
-     exceptions to the same `ActiveTask._event_queue_agent`.
+     exceptions to `ActiveTask._event_queue_agent`.
 
 2. Consumer (`EventConsumer`):
    - Consumes events from `ActiveTask._event_queue_agent`.
    - Processes all events, updating task state and the database (`TaskManager`).
-   - Upon receiving `_RequestCompleted`, it releases `ActiveTask._request_lock`, making the producer
-     ready to process the next queued request.
    - Propagates relevant agent updates and state changes to `ActiveTask._event_queue_subscribers`.
    - Exception Handling: Re-raises exceptions dequeued from the agent queue, or raises its own validation
      errors (e.g., 'Received Message object in task mode.'). In case of failure, it updates the task
@@ -41,6 +38,7 @@ import uuid
 
 from typing import TYPE_CHECKING, Any, cast
 
+from a2a.server.agent_execution.agent_input_queue import AgentInputQueue
 from a2a.server.agent_execution.context import RequestContext
 
 
@@ -167,7 +165,6 @@ class EventConsumer:
             logger.debug(
                 'Consumer[%s]: Request completed', self.active_task._task_id
             )
-            self.active_task._request_lock.release()
         elif isinstance(event, _RequestStarted):
             logger.debug(
                 'Consumer[%s]: Request started', self.active_task._task_id
@@ -349,9 +346,9 @@ class ActiveTask:
     - `self._lock` (asyncio.Lock) ensures mutually exclusive access for critical
       lifecycle state changes, such as starting the task, subscribing, and
       determining if cleanup is safe to trigger.
-    - `self._is_finished` (asyncio.Event) provides a thread-safe, non-blocking way
-      for external observers and internal loops to check if the ActiveTask has
-      permanently ceased execution and closed its queues.
+    - `self._is_finished` (asyncio.Event) provides a thread-safe, non-blocking
+      way for external observers and internal loops to check if the ActiveTask
+      has permanently ceased execution and closed its queues.
     """
 
     def __init__(
@@ -388,9 +385,6 @@ class ActiveTask:
         # `_lock` protects structural lifecycle changes: start(), subscribe() counting,
         # and _maybe_cleanup() race conditions.
         self._lock = asyncio.Lock()
-
-        # `_request_lock` protects parallel request processing.
-        self._request_lock = asyncio.Lock()
 
         # _task_created is set when initial version of task is stored in DB.
         self._task_created = asyncio.Event()
@@ -500,55 +494,38 @@ class ActiveTask:
     async def _run_producer(self) -> None:
         """Executes the agent logic.
 
-        This method encapsulates the external `AgentExecutor.execute` call. It ensures
-        that regardless of how the agent finishes (success, unhandled exception, or
-        cancellation), the underlying `_event_queue` is safely closed, which signals
-        the consumer to wind down.
+        Calls ``AgentExecutor.execute()`` exactly once for the lifetime of the
+        task, passing an ``AgentInputQueue`` that delivers every user message
+        (including the first) to the running executor.
 
         Concurrency Guarantee:
         Runs as a detached asyncio.Task. Safe to cancel.
         """
         logger.debug('Producer[%s]: Started', self._task_id)
-        request_context = None
+        call_context = self._task_manager._call_context
+        task = await self._task_manager.get_task()
+        context_id = (task.context_id if task else None) or self._task_manager.context_id
+        call_level_context = RequestContext(
+            call_context=call_context,
+            request=None,
+            task_id=self._task_id,
+            context_id=context_id,
+            task=task,
+        )
+        input_queue = AgentInputQueue(
+            self._request_queue, self._event_queue_agent
+        )
+        graceful = False
         try:
-            while True:
-                (
-                    request_context,
-                    request_id,
-                ) = await self._request_queue.get()
-                await self._request_lock.acquire()
-                # TODO: Should we create task manager every time?
-                self._task_manager._call_context = request_context.call_context
-
-                request_context.current_task = (
-                    await self._task_manager.get_task()
-                )
-
-                logger.debug(
-                    'Producer[%s]: Executing agent task %s',
-                    self._task_id,
-                    request_context.current_task,
-                )
-
-                try:
-                    await self._event_queue_agent.enqueue_event(
-                        cast(
-                            'Event',
-                            _RequestStarted(request_id, request_context),
-                        )
-                    )
-                    await self._agent_executor.execute(
-                        request_context, self._event_queue_agent
-                    )
-                    logger.debug(
-                        'Producer[%s]: Execution finished successfully',
-                        self._task_id,
-                    )
-                    await self._event_queue_agent.enqueue_event(
-                        cast('Event', _RequestCompleted(request_id))
-                    )
-                finally:
-                    self._request_queue.task_done()
+            await self._agent_executor.execute(
+                call_level_context, self._event_queue_agent, input_queue
+            )
+            logger.debug(
+                'Producer[%s]: Execution finished successfully', self._task_id
+            )
+            # Complete any unconsumed requests so waiting subscribers can exit.
+            await input_queue._complete_last()
+            graceful = True
         except asyncio.CancelledError:
             logger.debug('Producer[%s]: Cancelled', self._task_id)
 
@@ -562,16 +539,18 @@ class ActiveTask:
             )
             # Persist the failure directly instead of relying on the closing
             # event queue to carry a final status update.
-            if request_context:
+            try:
+                context_id = self._task_manager.context_id or call_level_context.context_id or ''
                 task = await self._task_manager.ensure_task_id(
                     self._task_id,
-                    request_context.context_id or '',
+                    context_id,
                 )
                 if task.status.state not in TERMINAL_TASK_STATES:
                     task.status.state = TaskState.TASK_STATE_FAILED
                     await self._task_manager.save_task_event(task)
+                await self._event_queue_agent.enqueue_event(cast('Event', e))
+            finally:
                 self._task_created.set()
-            await self._event_queue_agent.enqueue_event(cast('Event', e))
 
         finally:
             self._request_queue.shutdown(immediate=True)

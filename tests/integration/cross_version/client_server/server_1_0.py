@@ -7,7 +7,7 @@ import uvicorn
 from a2a.compat.v0_3 import a2a_v0_3_pb2_grpc
 from a2a.compat.v0_3.grpc_handler import CompatGrpcHandler
 from a2a.helpers.proto_helpers import new_task_from_user_message
-from a2a.server.agent_execution import AgentExecutor, RequestContext
+from a2a.server.agent_execution import AgentExecutor, AgentInputQueue, RequestContext
 from a2a.server.events import EventQueue
 from a2a.server.events.in_memory_queue_manager import InMemoryQueueManager
 from a2a.server.request_handlers import DefaultRequestHandler, GrpcHandler
@@ -36,9 +36,13 @@ class MockAgentExecutor(AgentExecutor):
     def __init__(self):
         self.events = {}
 
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue):
         print(f'SERVER: execute called for task {context.task_id}')
-        task = new_task_from_user_message(context.message)
+
+        msg_ctx = await input_queue.get()
+        message = msg_ctx.message
+
+        task = new_task_from_user_message(message)
         task.id = context.task_id
         task.context_id = context.context_id
         task.status.state = TaskState.TASK_STATE_WORKING
@@ -52,12 +56,12 @@ class MockAgentExecutor(AgentExecutor):
         await task_updater.update_status(TaskState.TASK_STATE_WORKING)
 
         text = ''
-        if context.message and context.message.parts:
-            text = context.message.parts[0].text
+        if message and message.parts:
+            text = message.parts[0].text
 
         metadata = (
-            dict(context.message.metadata)
-            if context.message and context.message.metadata
+            dict(message.metadata)
+            if message and message.metadata
             else {}
         )
         if metadata.get('test_key') not in ('full_message', 'simple_message'):
@@ -66,7 +70,7 @@ class MockAgentExecutor(AgentExecutor):
                 f'Missing expected metadata from client. Got: {metadata}'
             )
 
-        for part in context.message.parts:
+        for part in message.parts:
             if part.HasField('raw'):
                 assert part.raw == b'hello'
 
@@ -82,7 +86,7 @@ class MockAgentExecutor(AgentExecutor):
                 Part(raw=b'hello', media_type='application/octet-stream'),
                 Part(data=Value(struct_value=s)),
             ]
-            assert context.message.parts == expected_parts
+            assert message.parts == expected_parts
 
         if 'stream' in text:
             print(f'SERVER: waiting on stream event for task {context.task_id}')

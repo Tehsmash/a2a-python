@@ -15,6 +15,7 @@ from a2a.helpers.proto_helpers import (
 )
 from a2a.server.agent_execution import (
     AgentExecutor,
+    AgentInputQueue,
     RequestContext,
     RequestContextBuilder,
     SimpleRequestContextBuilder,
@@ -75,10 +76,11 @@ def create_default_agent_card():
 
 
 class MockAgentExecutor(AgentExecutor):
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
-        if context.message:
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue) -> None:
+        msg_ctx = await input_queue.get()
+        if msg_ctx.message:
             await event_queue.enqueue_event(
-                new_task_from_user_message(context.message)
+                new_task_from_user_message(msg_ctx.message)
             )
 
         task_updater = TaskUpdater(
@@ -324,13 +326,14 @@ async def test_on_cancel_task_task_not_found():
 
 
 class HelloAgentExecutor(AgentExecutor):
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue) -> None:
+        msg_ctx = await input_queue.get()
         task = context.current_task
         if not task:
-            assert context.message is not None, (
+            assert msg_ctx.message is not None, (
                 'A message is required to create a new task'
             )
-            task = new_task_from_user_message(context.message)
+            task = new_task_from_user_message(msg_ctx.message)
             await event_queue.enqueue_event(task)
         updater = TaskUpdater(event_queue, task.id, task.context_id)
         try:
@@ -352,7 +355,7 @@ class HelloAgentExecutor(AgentExecutor):
 
 
 class EarlyFailingAgentExecutor(AgentExecutor):
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue) -> None:
         raise RuntimeError('early producer failure')
 
     async def cancel(self, context: RequestContext, event_queue: EventQueue):
@@ -367,9 +370,10 @@ class LateFailingTerminalAgentExecutor(AgentExecutor):
         self.terminal_state_persisted = terminal_state_persisted
         self.raised = asyncio.Event()
 
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
-        assert context.message is not None
-        task = new_task_from_user_message(context.message)
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue) -> None:
+        msg_ctx = await input_queue.get()
+        assert msg_ctx.message is not None
+        task = new_task_from_user_message(msg_ctx.message)
         await event_queue.enqueue_event(task)
         task_updater = TaskUpdater(event_queue, task.id, task.context_id)
         await task_updater.update_status(self.terminal_state)
@@ -1054,11 +1058,12 @@ class HelloWorldAgentExecutor(AgentExecutor):
     """Test Agent Implementation."""
 
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
-        if context.message:
+        msg_ctx = await input_queue.get()
+        if msg_ctx.message:
             await event_queue.enqueue_event(
-                new_task_from_user_message(context.message)
+                new_task_from_user_message(msg_ctx.message)
             )
         updater = TaskUpdater(
             event_queue,
@@ -1478,7 +1483,7 @@ async def test_on_message_send_with_empty_push_notification_config_does_not_call
 class MultipleMessagesAgentExecutor(AgentExecutor):
     """Misbehaving agent that yields more than one Message."""
 
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue) -> None:
         await event_queue.enqueue_event(
             new_text_message('first', role=Role.ROLE_AGENT)
         )
@@ -1493,8 +1498,9 @@ class MultipleMessagesAgentExecutor(AgentExecutor):
 class MessageAfterTaskEventAgentExecutor(AgentExecutor):
     """Misbehaving agent that yields a task-mode event then a Message."""
 
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
-        task = new_task_from_user_message(context.message)
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue) -> None:
+        msg_ctx = await input_queue.get()
+        task = new_task_from_user_message(msg_ctx.message)
         await event_queue.enqueue_event(task)
         updater = TaskUpdater(event_queue, task.id, task.context_id)
         await updater.update_status(TaskState.TASK_STATE_WORKING)
@@ -1509,7 +1515,7 @@ class MessageAfterTaskEventAgentExecutor(AgentExecutor):
 class TaskEventAfterMessageAgentExecutor(AgentExecutor):
     """Misbehaving agent that yields a Message and then a task-mode event."""
 
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue) -> None:
         await event_queue.enqueue_event(
             new_text_message('only message', role=Role.ROLE_AGENT)
         )
@@ -1528,8 +1534,9 @@ class TaskEventAfterMessageAgentExecutor(AgentExecutor):
 class EventAfterTerminalStateAgentExecutor(AgentExecutor):
     """Misbehaving agent that yields an event after reaching a terminal state."""
 
-    async def execute(self, context: RequestContext, event_queue: EventQueue):
-        task = new_task_from_user_message(context.message)
+    async def execute(self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue) -> None:
+        msg_ctx = await input_queue.get()
+        task = new_task_from_user_message(msg_ctx.message)
         await event_queue.enqueue_event(task)
         updater = TaskUpdater(event_queue, task.id, task.context_id)
         await updater.complete()
@@ -1809,9 +1816,10 @@ class _HangingAgent(AgentExecutor):
         self.cancel_called = asyncio.Event()
 
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
-        task = new_task_from_user_message(context.message)
+        msg_ctx = await input_queue.get()
+        task = new_task_from_user_message(msg_ctx.message)
         await event_queue.enqueue_event(task)
         updater = TaskUpdater(event_queue, task.id, task.context_id)
         await updater.update_status(TaskState.TASK_STATE_WORKING)
@@ -1836,9 +1844,10 @@ class _ParkThenHangAgent(AgentExecutor):
         self.release = asyncio.Event()
 
     async def execute(
-        self, context: RequestContext, event_queue: EventQueue
+        self, context: RequestContext, event_queue: EventQueue, input_queue: AgentInputQueue
     ) -> None:
-        task = new_task_from_user_message(context.message)
+        msg_ctx = await input_queue.get()
+        task = new_task_from_user_message(msg_ctx.message)
         await event_queue.enqueue_event(task)
         updater = TaskUpdater(event_queue, task.id, task.context_id)
         await updater.update_status(TaskState.TASK_STATE_INPUT_REQUIRED)
