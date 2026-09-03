@@ -2,7 +2,7 @@ import dataclasses
 import logging
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator, Callable, MutableMapping
+from collections.abc import AsyncGenerator, AsyncIterator, Callable, MutableMapping
 from types import TracebackType
 from typing import Any
 
@@ -26,6 +26,7 @@ from a2a.types.a2a_pb2 import (
     ListTasksRequest,
     ListTasksResponse,
     SendMessageRequest,
+    StreamRequest,
     StreamResponse,
     SubscribeToTaskRequest,
     Task,
@@ -218,6 +219,27 @@ class Client(ABC):
         signature_verifier: Callable[[AgentCard], None] | None = None,
     ) -> AgentCard:
         """Retrieves the agent's card."""
+
+    async def send_live_message(
+        self,
+        request_stream: AsyncGenerator[StreamRequest, None],
+        *,
+        context: ClientCallContext | None = None,
+    ) -> AsyncIterator[StreamResponse]:
+        """Sends a bidirectional streaming live message request to the agent.
+
+        Args:
+            request_stream: An async generator of StreamRequest messages.
+            context: Optional client call context.
+
+        Yields:
+            An async iterator of StreamResponse events.
+
+        Raises:
+            UnsupportedOperationError: If the transport does not support bidi streaming.
+        """
+        return
+        yield
 
     async def add_interceptor(self, interceptor: ClientCallInterceptor) -> None:
         """Attaches additional interceptors to the `Client`."""

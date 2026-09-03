@@ -363,6 +363,28 @@ class GrpcHandler(a2a_grpc.A2AServiceServicer):
             request, context, _handler, a2a_pb2.AgentCard()
         )
 
+    async def SendLiveMessage(
+        self,
+        request_iterator: grpc.aio.ServicerContext,
+        context: grpc.aio.ServicerContext,
+    ) -> AsyncIterable[a2a_pb2.StreamResponse]:
+        """Handles the 'SendLiveMessage' bidi streaming gRPC method."""
+        try:
+            server_context = self._context_builder.build(context)
+
+            async def _request_stream() -> AsyncIterable[a2a_pb2.StreamRequest]:
+                async for req in request_iterator:
+                    if not server_context.tenant:
+                        server_context.tenant = req.tenant
+                    yield req
+
+            async for item in self.request_handler.on_live_message_send(
+                _request_stream(), server_context
+            ):
+                yield item
+        except A2AError as e:
+            await self.abort_context(e, context)
+
     async def abort_context(
         self, error: A2AError, context: grpc.aio.ServicerContext
     ) -> None:

@@ -35,6 +35,8 @@ from a2a.types.a2a_pb2 import (
     ListTasksResponse,
     Message,
     SendMessageRequest,
+    StreamRequest,
+    StreamResponse,
     SubscribeToTaskRequest,
     Task,
     TaskPushNotificationConfig,
@@ -47,6 +49,7 @@ from a2a.utils.errors import (
     TaskNotCancelableError,
     TaskNotFoundError,
 )
+from a2a.utils.proto_utils import to_stream_response
 from a2a.utils.task import (
     apply_history_length,
     validate_history_length,
@@ -513,3 +516,83 @@ class DefaultRequestHandlerV2(RequestHandler):
             )
 
         return extended_card
+
+    @validate(
+        lambda self: self._agent_card.capabilities.streaming,
+        'Streaming is not supported by the agent',
+    )
+    async def on_live_message_send(  # noqa: D102
+        self,
+        request_stream: AsyncGenerator[StreamRequest, None],
+        context: ServerCallContext,
+    ) -> AsyncGenerator[StreamResponse, None]:
+        # Read the first StreamRequest to bootstrap the task.
+        first_req: StreamRequest | None = None
+        async for req in request_stream:
+            first_req = req
+            break
+
+        if first_req is None or not first_req.HasField('message'):
+            raise InvalidParamsError(
+                message='First StreamRequest must have a message field set'
+            )
+
+        send_params = SendMessageRequest(
+            tenant=first_req.tenant,
+            message=first_req.message,
+            metadata=first_req.metadata,
+        )
+        active_task, request_context = await self._setup_active_task(
+            send_params, context
+        )
+        task_id = cast('str', request_context.task_id)
+
+        # Drain the rest of the client stream and enqueue each message while
+        # the subscription is live.
+        async def _feed_remaining() -> None:
+            try:
+                async for req in request_stream:
+                    if not req.HasField('message'):
+                        logger.warning(
+                            'Ignoring non-message StreamRequest in SendLiveMessage for task %s',
+                            task_id,
+                        )
+                        continue
+                    follow_up_params = SendMessageRequest(
+                        tenant=req.tenant,
+                        message=req.message,
+                        metadata=req.metadata,
+                    )
+                    follow_up_context = await self._request_context_builder.build(
+                        params=follow_up_params,
+                        task_id=task_id,
+                        context_id=request_context.context_id,
+                        context=context,
+                    )
+                    await active_task.enqueue_request(follow_up_context)
+            except Exception:
+                logger.exception(
+                    'Error feeding StreamRequest stream for task %s', task_id
+                )
+
+        # Enqueue the first request now; subscribe with request=None so the
+        # stream stays open until the task reaches a terminal state rather than
+        # closing when only the first request completes.
+        await active_task.enqueue_request(request_context)
+
+        feeder_task = asyncio.create_task(_feed_remaining())
+        self._background_tasks.add(feeder_task)
+        feeder_task.add_done_callback(self._background_tasks.discard)
+
+        try:
+            async for event in active_task.subscribe(
+                request=None,
+                include_initial_task=False,
+            ):
+                if isinstance(event, Task):
+                    self._validate_task_id_match(task_id, event.id)
+                    yield to_stream_response(apply_history_length(event, send_params.configuration))
+                else:
+                    yield to_stream_response(event)
+        finally:
+            feeder_task.cancel()

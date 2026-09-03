@@ -18,6 +18,7 @@ from a2a.types.a2a_pb2 import (
     ListTasksResponse,
     SendMessageRequest,
     SendMessageResponse,
+    StreamRequest,
     StreamResponse,
     SubscribeToTaskRequest,
     Task,
@@ -143,6 +144,25 @@ class ClientTransport(ABC):
         context: ClientCallContext | None = None,
     ) -> AgentCard:
         """Retrieves the Extended AgentCard."""
+
+    async def send_live_message(
+        self,
+        request_stream: AsyncGenerator[StreamRequest, None],
+        *,
+        context: ClientCallContext | None = None,
+    ) -> AsyncGenerator[StreamResponse, None]:
+        """Sends a bidirectional streaming live message request.
+
+        Streams a sequence of StreamRequest messages to the agent and yields
+        StreamResponse events as they arrive. The default implementation raises
+        UnsupportedOperationError; override in subclasses that support bidi streaming.
+        """
+        from a2a.utils.errors import UnsupportedOperationError
+
+        raise UnsupportedOperationError(
+            message='send_live_message is not supported by this transport'
+        )
+        yield  # make this an async generator
 
     @abstractmethod
     async def close(self) -> None:

@@ -6,7 +6,7 @@ from . import a2a_pb2 as a2a__pb2
 from google.protobuf import empty_pb2 as google_dot_protobuf_dot_empty__pb2
 
 
-class A2AServiceStub(object):
+class A2AServiceStub:
     """Provides operations for interacting with agents using the A2A protocol.
     """
 
@@ -71,9 +71,14 @@ class A2AServiceStub(object):
                 request_serializer=a2a__pb2.DeleteTaskPushNotificationConfigRequest.SerializeToString,
                 response_deserializer=google_dot_protobuf_dot_empty__pb2.Empty.FromString,
                 _registered_method=True)
+        self.SendLiveMessage = channel.stream_stream(
+                '/lf.a2a.v1.A2AService/SendLiveMessage',
+                request_serializer=a2a__pb2.StreamRequest.SerializeToString,
+                response_deserializer=a2a__pb2.StreamResponse.FromString,
+                _registered_method=True)
 
 
-class A2AServiceServicer(object):
+class A2AServiceServicer:
     """Provides operations for interacting with agents using the A2A protocol.
     """
 
@@ -160,6 +165,13 @@ class A2AServiceServicer(object):
         context.set_details('Method not implemented!')
         raise NotImplementedError('Method not implemented!')
 
+    def SendLiveMessage(self, request_iterator, context):
+        """Establishes a bidirectional stream for live interaction.
+        """
+        context.set_code(grpc.StatusCode.UNIMPLEMENTED)
+        context.set_details('Method not implemented!')
+        raise NotImplementedError('Method not implemented!')
+
 
 def add_A2AServiceServicer_to_server(servicer, server):
     rpc_method_handlers = {
@@ -218,6 +230,11 @@ def add_A2AServiceServicer_to_server(servicer, server):
                     request_deserializer=a2a__pb2.DeleteTaskPushNotificationConfigRequest.FromString,
                     response_serializer=google_dot_protobuf_dot_empty__pb2.Empty.SerializeToString,
             ),
+            'SendLiveMessage': grpc.stream_stream_rpc_method_handler(
+                    servicer.SendLiveMessage,
+                    request_deserializer=a2a__pb2.StreamRequest.FromString,
+                    response_serializer=a2a__pb2.StreamResponse.SerializeToString,
+            ),
     }
     generic_handler = grpc.method_handlers_generic_handler(
             'lf.a2a.v1.A2AService', rpc_method_handlers)
@@ -226,7 +243,7 @@ def add_A2AServiceServicer_to_server(servicer, server):
 
 
  # This class is part of an EXPERIMENTAL API.
-class A2AService(object):
+class A2AService:
     """Provides operations for interacting with agents using the A2A protocol.
     """
 
@@ -517,6 +534,33 @@ class A2AService(object):
             '/lf.a2a.v1.A2AService/DeleteTaskPushNotificationConfig',
             a2a__pb2.DeleteTaskPushNotificationConfigRequest.SerializeToString,
             google_dot_protobuf_dot_empty__pb2.Empty.FromString,
+            options,
+            channel_credentials,
+            insecure,
+            call_credentials,
+            compression,
+            wait_for_ready,
+            timeout,
+            metadata,
+            _registered_method=True)
+
+    @staticmethod
+    def SendLiveMessage(request_iterator,
+            target,
+            options=(),
+            channel_credentials=None,
+            call_credentials=None,
+            insecure=False,
+            compression=None,
+            wait_for_ready=None,
+            timeout=None,
+            metadata=None):
+        return grpc.experimental.stream_stream(
+            request_iterator,
+            target,
+            '/lf.a2a.v1.A2AService/SendLiveMessage',
+            a2a__pb2.StreamRequest.SerializeToString,
+            a2a__pb2.StreamResponse.FromString,
             options,
             channel_credentials,
             insecure,

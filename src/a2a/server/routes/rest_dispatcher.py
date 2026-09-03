@@ -27,6 +27,7 @@ from a2a.utils.error_handlers import (
 from a2a.utils.errors import (
     InvalidRequestError,
     TaskNotFoundError,
+    UnsupportedOperationError,
 )
 from a2a.utils.telemetry import SpanKind, trace_class
 from a2a.utils.version_validator import validate_version
@@ -342,6 +343,17 @@ class RestDispatcher:
             content=serialize_list_tasks_response(
                 response, params.include_artifacts
             )
+        )
+
+    @rest_error_handler
+    async def on_live_message_send(self, request: Request) -> Response:
+        """Handles the 'SendLiveMessage' REST endpoint.
+
+        Bidirectional streaming is not supported over REST. Returns a 405
+        UnsupportedOperationError.
+        """
+        raise UnsupportedOperationError(
+            message='SendLiveMessage is not supported over REST. Use gRPC instead.'
         )
 
     @rest_error_handler

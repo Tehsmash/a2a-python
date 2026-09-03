@@ -23,6 +23,8 @@ from a2a.types.a2a_pb2 import (
     ListTasksResponse,
     Message,
     SendMessageRequest,
+    StreamRequest,
+    StreamResponse,
     SubscribeToTaskRequest,
     Task,
     TaskPushNotificationConfig,
@@ -242,6 +244,27 @@ class RequestHandler(ABC):
             The `AgentCard` object representing the extended properties of the agent.
 
         """
+
+    async def on_live_message_send(
+        self,
+        request_stream: AsyncGenerator[StreamRequest, None],
+        context: ServerCallContext,
+    ) -> AsyncGenerator[StreamResponse, None]:
+        """Handles the 'SendLiveMessage' bidirectional streaming method.
+
+        Receives a stream of StreamRequest messages from the client and yields
+        StreamResponse events. The default implementation raises
+        UnsupportedOperationError; override in subclasses to support this operation.
+
+        Args:
+            request_stream: Async generator of StreamRequest messages from the client.
+            context: Context provided by the server.
+
+        Yields:
+            StreamResponse events produced during the bidirectional exchange.
+        """
+        raise UnsupportedOperationError
+        yield
 
 
 def validate_request_params(method: Callable) -> Callable:

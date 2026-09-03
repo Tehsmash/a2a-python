@@ -97,6 +97,7 @@ def create_rest_routes(
             'GET',
         ): dispatcher.list_push_notifications,
         ('/tasks', 'GET'): dispatcher.list_tasks,
+        ('/live', 'POST'): dispatcher.on_live_message_send,
         (
             '/extendedAgentCard',
             'GET',

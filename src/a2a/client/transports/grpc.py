@@ -39,6 +39,7 @@ from a2a.types.a2a_pb2 import (
     ListTasksResponse,
     SendMessageRequest,
     SendMessageResponse,
+    StreamRequest,
     StreamResponse,
     SubscribeToTaskRequest,
     Task,
@@ -290,6 +291,25 @@ class GrpcTransport(ClientTransport):
             request,
             context,
         )
+
+    @_handle_grpc_stream_exception
+    async def send_live_message(
+        self,
+        request_stream: AsyncGenerator[StreamRequest, None],
+        *,
+        context: ClientCallContext | None = None,
+    ) -> AsyncGenerator[StreamResponse]:
+        """Sends a bidirectional streaming live message request to the agent."""
+        call = self.stub.SendLiveMessage(
+            request_stream,
+            metadata=self._get_grpc_metadata(context),
+            timeout=self._get_grpc_timeout(context),
+        )
+        while True:
+            response = await call.read()
+            if response == grpc.aio.EOF:  # pyright: ignore[reportAttributeAccessIssue]
+                break
+            yield response
 
     async def close(self) -> None:
         """Closes the gRPC channel."""

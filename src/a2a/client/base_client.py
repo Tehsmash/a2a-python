@@ -24,6 +24,7 @@ from a2a.types.a2a_pb2 import (
     ListTasksRequest,
     ListTasksResponse,
     SendMessageRequest,
+    StreamRequest,
     StreamResponse,
     SubscribeToTaskRequest,
     Task,
@@ -367,6 +368,26 @@ class BaseClient(Client):
 
         self._card = card
         return card
+
+    async def send_live_message(
+        self,
+        request_stream: AsyncGenerator[StreamRequest, None],
+        *,
+        context: ClientCallContext | None = None,
+    ) -> AsyncIterator[StreamResponse]:
+        """Sends a bidirectional streaming live message request to the agent.
+
+        Args:
+            request_stream: An async generator of StreamRequest messages to send.
+            context: Optional client call context.
+
+        Yields:
+            An async iterator of StreamResponse events.
+        """
+        async for event in self._transport.send_live_message(
+            request_stream, context=context
+        ):
+            yield event
 
     async def close(self) -> None:
         """Closes the underlying transport."""
