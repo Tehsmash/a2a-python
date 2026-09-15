@@ -421,6 +421,16 @@ class ActiveTask:
         await self._request_queue.put((request_context, request_id))
         return request_id
 
+    async def enqueue_artifact_update(
+        self, event: TaskArtifactUpdateEvent
+    ) -> None:
+        """Injects a client-supplied artifact update into the task event pipeline.
+
+        The artifact is persisted and broadcast to all subscribers via the same
+        path as agent-emitted artifact updates.
+        """
+        await self._event_queue_agent.enqueue_event(event)
+
     async def start(
         self,
         call_context: ServerCallContext,

@@ -14,6 +14,7 @@ from a2a.types.a2a_pb2 import (
     SendMessageConfiguration,
     SendMessageRequest,
     Task,
+    TaskArtifactUpdateEvent,
 )
 from a2a.utils.errors import InvalidParamsError
 
@@ -36,6 +37,7 @@ class RequestContext:
         related_tasks: list[Task] | None = None,
         task_id_generator: IDGenerator | None = None,
         context_id_generator: IDGenerator | None = None,
+        artifact_update: TaskArtifactUpdateEvent | None = None,
     ):
         """Initializes the RequestContext.
 
@@ -48,11 +50,14 @@ class RequestContext:
             related_tasks: A list of other tasks related to the current request (e.g., for tool use).
             task_id_generator: ID generator for new task IDs. Defaults to UUID generator.
             context_id_generator: ID generator for new context IDs. Defaults to UUID generator.
+            artifact_update: A client-supplied `TaskArtifactUpdateEvent`, present when the
+                request carries an artifact rather than a message.
         """
         if related_tasks is None:
             related_tasks = []
         self._call_context = call_context
         self._params = request
+        self._artifact_update = artifact_update
         self._task_id = task_id
         self._context_id = context_id
         self._current_task = task
@@ -105,6 +110,11 @@ class RequestContext:
             task: The `Task` object to attach.
         """
         self._related_tasks.append(task)
+
+    @property
+    def artifact_update(self) -> TaskArtifactUpdateEvent | None:
+        """A client-supplied artifact update, if this request carries one instead of a message."""
+        return self._artifact_update
 
     @property
     def message(self) -> Message | None:

@@ -39,6 +39,7 @@ from a2a.types.a2a_pb2 import (
     StreamResponse,
     SubscribeToTaskRequest,
     Task,
+    TaskArtifactUpdateEvent,
     TaskPushNotificationConfig,
 )
 from a2a.utils.errors import (
@@ -547,29 +548,50 @@ class DefaultRequestHandlerV2(RequestHandler):
         )
         task_id = cast('str', request_context.task_id)
 
-        # Drain the rest of the client stream and enqueue each message while
+        # Drain the rest of the client stream and enqueue each item while
         # the subscription is live.
         async def _feed_remaining() -> None:
             try:
                 async for req in request_stream:
-                    if not req.HasField('message'):
+                    if req.HasField('message'):
+                        follow_up_params = SendMessageRequest(
+                            tenant=req.tenant,
+                            message=req.message,
+                            metadata=req.metadata,
+                        )
+                        follow_up_context = (
+                            await self._request_context_builder.build(
+                                params=follow_up_params,
+                                task_id=task_id,
+                                context_id=request_context.context_id,
+                                context=context,
+                            )
+                        )
+                        await active_task.enqueue_request(follow_up_context)
+                    elif req.HasField('artifact_update'):
+                        artifact_event = req.artifact_update
+                        # Fill in task/context IDs if the client omitted them.
+                        if not artifact_event.task_id:
+                            patched = TaskArtifactUpdateEvent()
+                            patched.CopyFrom(artifact_event)
+                            patched.task_id = task_id
+                            patched.context_id = request_context.context_id
+                            artifact_event = patched
+                        # Persist artifact and notify subscribers automatically.
+                        await active_task.enqueue_artifact_update(artifact_event)
+                        # Also notify the agent so it can react to the artifact.
+                        artifact_context = RequestContext(
+                            call_context=context,
+                            artifact_update=artifact_event,
+                            task_id=task_id,
+                            context_id=request_context.context_id,
+                        )
+                        await active_task.enqueue_request(artifact_context)
+                    else:
                         logger.warning(
-                            'Ignoring non-message StreamRequest in SendLiveMessage for task %s',
+                            'Ignoring empty StreamRequest in SendLiveMessage for task %s',
                             task_id,
                         )
-                        continue
-                    follow_up_params = SendMessageRequest(
-                        tenant=req.tenant,
-                        message=req.message,
-                        metadata=req.metadata,
-                    )
-                    follow_up_context = await self._request_context_builder.build(
-                        params=follow_up_params,
-                        task_id=task_id,
-                        context_id=request_context.context_id,
-                        context=context,
-                    )
-                    await active_task.enqueue_request(follow_up_context)
             except Exception:
                 logger.exception(
                     'Error feeding StreamRequest stream for task %s', task_id
