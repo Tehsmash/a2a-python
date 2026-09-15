@@ -5,7 +5,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 
 from a2a.server.events import Event, EventConsumer
 from a2a.server.tasks.task_manager import TaskManager
-from a2a.types import Message, Task, TaskState, TaskStatusUpdateEvent
+from a2a.types.a2a_pb2 import Message, Task, TaskState, TaskStatusUpdateEvent
 
 
 logger = logging.getLogger(__name__)
@@ -98,9 +98,9 @@ class ResultAggregator:
         self,
         consumer: EventConsumer,
         blocking: bool = True,
-        event_callback: Callable[[], Awaitable[None]] | None = None,
-    ) -> tuple[Task | Message | None, bool]:
-        """Processes the event stream until completion or an interruptable state is encountered.
+        event_callback: Callable[[Event], Awaitable[None]] | None = None,
+    ) -> tuple[Task | Message | None, bool, asyncio.Task | None]:
+        """Processes the event stream until completion or an interruptible state is encountered.
 
         If `blocking` is False, it returns after the first event that creates a Task or Message.
         If `blocking` is True, it waits for completion unless an `auth_required`
@@ -119,22 +119,32 @@ class ResultAggregator:
             A tuple containing:
             - The current aggregated result (`Task` or `Message`) at the point of completion or interruption.
             - A boolean indicating whether the consumption was interrupted (`True`) or completed naturally (`False`).
+            - The background ``asyncio.Task`` that continues consuming events
+              after an interruption, or ``None`` when no background work was
+              spawned.  **Callers must hold a strong reference** to this task
+              (e.g. in a ``set``) to prevent the garbage collector from
+              collecting it before it finishes — the event loop only keeps
+              weak references to tasks.
 
         Raises:
             BaseException: If the `EventConsumer` raises an exception during consumption.
         """
         event_stream = consumer.consume_all()
         interrupted = False
+        bg_task: asyncio.Task | None = None
         async for event in event_stream:
             if isinstance(event, Message):
                 self._message = event
-                return event, False
+                return event, False, None
             await self.task_manager.process(event)
+
+            if event_callback:
+                await event_callback(event)
 
             should_interrupt = False
             is_auth_required = (
                 isinstance(event, Task | TaskStatusUpdateEvent)
-                and event.status.state == TaskState.auth_required
+                and event.status.state == TaskState.TASK_STATE_AUTH_REQUIRED
             )
 
             # Always interrupt on auth_required, as it needs external action.
@@ -158,22 +168,22 @@ class ResultAggregator:
 
             if should_interrupt:
                 # Continue consuming the rest of the events in the background.
-                # TODO: We should track all outstanding tasks to ensure they eventually complete.
-                asyncio.create_task(  # noqa: RUF006
+                # The caller is responsible for tracking this task to prevent GC.
+                bg_task = asyncio.create_task(
                     self._continue_consuming(event_stream, event_callback)
                 )
                 interrupted = True
                 break
-        return await self.task_manager.get_task(), interrupted
+        return await self.task_manager.get_task(), interrupted, bg_task
 
     async def _continue_consuming(
         self,
         event_stream: AsyncIterator[Event],
-        event_callback: Callable[[], Awaitable[None]] | None = None,
+        event_callback: Callable[[Event], Awaitable[None]] | None = None,
     ) -> None:
         """Continues processing an event stream in a background task.
 
-        Used after an interruptable state (like auth_required) is encountered
+        Used after an interruptible state (like auth_required) is encountered
         in the synchronous consumption flow.
 
         Args:
@@ -183,4 +193,4 @@ class ResultAggregator:
         async for event in event_stream:
             await self.task_manager.process(event)
             if event_callback:
-                await event_callback()
+                await event_callback(event)
